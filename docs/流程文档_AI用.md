@@ -491,3 +491,24 @@ src/templates/
 ├── modloader-core.template.js      (核心层模板)
 └── modloader-renderer.template.js  (渲染层模板)
 ```
+
+### 2026-03-24：补充项目说明文档与许可证
+
+**需求**：
+- 通读现有代码与设计文档，补充面向仓库使用者的说明文档
+- 在仓库根目录添加开源许可证文件
+
+**完成内容**：
+1. 新增根目录 [`README.md`](README.md)
+   - 结合 [`src/index.js`](src/index.js:177)、[`src/utils/steam-finder.js`](src/utils/steam-finder.js:256)、[`src/utils/asar-injector.js`](src/utils/asar-injector.js:468) 与模板层代码，整理项目目标、核心流程、目录结构、运行方式、打包方式、运行时数据目录与风险提示
+   - 补充 Windows 平台使用说明、构建命令、主要源码说明与已知限制
+   - 明确标注本项目对游戏 [`app.asar`](src/utils/steam-finder.js:18) 的修改行为及备份/恢复逻辑
+
+2. 新增根目录 [`LICENSE`](LICENSE)
+   - 添加标准 MIT License 文本
+   - 与 [`package.json`](package.json:29) 中的许可证声明保持一致
+
+**产出文件**：
+- [`README.md`](README.md)
+- [`LICENSE`](LICENSE)
+```

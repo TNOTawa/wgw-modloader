@@ -1,0 +1,40 @@
+{
+  "name": "wgw-modloader",
+  "version": "1.0.0",
+  "description": "《文字游戏世界》模得加载器",
+  "main": "src/index.js",
+  "bin": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "build": "pkg . --out-path=dist/",
+    "build:win": "pkg . --targets=node18-win-x64 --out-path=dist/"
+  },
+  "pkg": {
+    "assets": [
+      "src/**/*",
+      "scripts/**/*"
+    ],
+    "targets": [
+      "node18-win-x64"
+    ],
+    "outputPath": "dist"
+  },
+  "keywords": [
+    "mod",
+    "loader",
+    "wgw",
+    "steam"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "asar": "^3.2.0"
+  },
+  "devDependencies": {
+    "nexe": "5.0.0-beta.4",
+    "pkg": "^5.8.1"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

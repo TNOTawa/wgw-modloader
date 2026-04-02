@@ -290,6 +290,23 @@ function applyConfigPatch(config, patch) {
     return normalizeConfig(config);
 }
 
+function pushRuntimeData(contents, state) {
+    const rendererData = {
+        mods: state.mods,
+        config: state.config,
+        settingDefinitions: getSettingDefinitions(state.config)
+    };
+    const payload = JSON.stringify(rendererData).replace(/</g, '\\u003c');
+
+    return contents.executeJavaScript(
+        'window.WGWModLoader && window.WGWModLoader.updateRuntimeData('
+        + payload
+        + ');'
+    ).catch(err => {
+        log('ERROR', '同步运行时数据到渲染层失败:', err.message);
+    });
+}
+
 function setupRendererBridge(contents, getState, setState) {
     contents.on('console-message', (event, level, message) => {
         if (typeof message !== 'string' || message.indexOf(IPC_CONSOLE_PREFIX) !== 0) {
@@ -308,7 +325,9 @@ function setupRendererBridge(contents, getState, setState) {
                 ensureDir(nextConfig.paths.modsDir || DEFAULT_MODS_DIR);
                 saveConfig(nextConfig);
                 const nextMods = scanMods(nextConfig);
-                setState({ config: nextConfig, mods: nextMods });
+                const nextState = { config: nextConfig, mods: nextMods };
+                setState(nextState);
+                pushRuntimeData(contents, nextState);
                 log('INFO', '已应用来自渲染层的配置更新');
             }
 
@@ -322,8 +341,29 @@ function setupRendererBridge(contents, getState, setState) {
                     settingDefinitions: definitions
                 });
                 saveConfig(nextConfig);
-                setState({ config: nextConfig, mods: state.mods });
+                const nextState = { config: nextConfig, mods: state.mods };
+                setState(nextState);
+                pushRuntimeData(contents, nextState);
                 log('INFO', '已注册扩展设置区块:', payload.definition && payload.definition.sectionId ? payload.definition.sectionId : 'unknown');
+            }
+
+            if (payload.type === 'refresh-mods') {
+                const state = getState();
+                ensureDir((state.config.paths && state.config.paths.modsDir) || DEFAULT_MODS_DIR);
+                const nextMods = scanMods(state.config);
+                const nextState = { config: state.config, mods: nextMods };
+                setState(nextState);
+                pushRuntimeData(contents, nextState);
+                log('INFO', '已根据渲染层请求刷新模组列表');
+            }
+
+            if (payload.type === 'reinject-renderer') {
+                const snapshot = getState();
+                const rendererScript = buildRendererScript(snapshot.mods, snapshot.config);
+                contents.executeJavaScript(rendererScript).catch(err => {
+                    log('ERROR', '响应渲染层请求重新注入失败:', err.message);
+                });
+                log('INFO', '已响应渲染层重新注入请求');
             }
         } catch (err) {
             log('ERROR', '处理渲染层桥接消息失败:', err.message);
@@ -425,6 +465,7 @@ function injectRenderer(app, initialMods, initialConfig) {
         mods: initialMods,
         config: initialConfig
     };
+    const trackedContents = new Set();
 
     function getState() {
         return state;
@@ -435,6 +476,11 @@ function injectRenderer(app, initialMods, initialConfig) {
     }
 
     app.on('web-contents-created', (event, contents) => {
+        trackedContents.add(contents);
+        contents.once('destroyed', () => {
+            trackedContents.delete(contents);
+        });
+
         setupRendererBridge(contents, getState, setState);
 
         contents.on('dom-ready', () => {
@@ -445,8 +491,22 @@ function injectRenderer(app, initialMods, initialConfig) {
             });
         });
     });
-    
+
     log('INFO', '渲染进程注入已注册');
+
+    return {
+        getState: getState,
+        setState: setState,
+        refreshAllRenderers: function() {
+            const snapshot = getState();
+            for (const contents of trackedContents) {
+                if (!contents || contents.isDestroyed()) {
+                    continue;
+                }
+                pushRuntimeData(contents, snapshot);
+            }
+        }
+    };
 }
 
 // ============ 主初始化流程 ============

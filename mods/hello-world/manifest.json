@@ -1,0 +1,17 @@
+{
+  "id": "hello-world",
+  "name": "Hello,world",
+  "version": "1.0.0",
+  "author": "Roo",
+  "description": "示例模组：注册全部当前可用配置项，并在游戏启动后尝试弹出 Hello,world 提示。",
+  "renderer": "renderer.js",
+  "settings": {
+    "enabled": true,
+    "message": "Hello,world",
+    "duration": "5000",
+    "useNativeDialog": true,
+    "useNotificationFallback": true,
+    "showOnlyOncePerSession": false,
+    "autoOpenSettingsTip": true
+  }
+}

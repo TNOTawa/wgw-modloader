@@ -209,7 +209,7 @@ at compileSourceTextModule (node:internal/modules/esm/utils:345:16)
 1. 将第 295、299 行的模板字符串改为字符串拼接：
    ```javascript
    // 修复前
-   console.log(\`[WGW ModLoader] 加载 Mod: \${mod.name}\`);
+   console.log(`[`WGW ModLoader`] 加载 Mod: ${mod.name}`);
    
    // 修复后
    console.log('[WGW ModLoader] 加载 Mod: ' + mod.name);
@@ -218,7 +218,7 @@ at compileSourceTextModule (node:internal/modules/esm/utils:345:16)
 2. 将第 319-336 行的 CSS 模板字符串改为字符串拼接：
    ```javascript
    // 修复前
-   btn.style.cssText = \`position: fixed; ...\`;
+   btn.style.cssText = `position: fixed; ...`;
    
    // 修复后
    btn.style.cssText =
@@ -299,216 +299,120 @@ observer.observe(document.body, { childList: true, subtree: true });
    - 添加错误处理和备用方案
    - 提高代码可维护性
 
-3. 增强 [`readPackageJson()`](src/utils/asar-injector.js:168) 函数
-   - 添加空文件检测
-   - 添加 JSON 格式验证
-   - 改进错误提示信息
+### 2026-04-02：修复游戏更新后 ASAR 解析与注入兼容性
 
-**项目结构更新**：
-```
-wgw-modloader/
-├── src/
-│   ├── templates/              # 新增：模板文件目录
-│   │   └── modloader-entry.template.js  # ModLoader 注入代码模板
-│   └── utils/
-│       └── asar-injector.js    # 重构：从模板文件读取代码
-```
+**现象**：
+- 安装过程中偶发出现 `package.json 文件为空`
+- 但再次检测或单独解压后，[`package.json`](tests/temp/) 实际可正常读取
+- 游戏更新后主入口变为 [`./dist-electron/main.js`](src/utils/asar-injector.js:275)，注入逻辑需要兼容更多入口形态与模块格式
 
-**优势**：
-- 模板代码独立，便于编辑和测试
-- 减少 asar-injector.js 文件大小
-- 提高代码可读性和可维护性
-- 便于版本控制和代码审查
+**根因分析**：
+- 旧逻辑将“无法稳定解析 [`package.json`](tests/temp/)”直接视为致命错误，缺少入口定位兜底
+- 入口注入固定写死为 ESM `import`，对未来可能出现的 CommonJS 或混合打包入口不够稳健
+- 注入状态检查 [`isAsarInjected()`](src/utils/asar-injector.js:738) 也强依赖 [`package.json`](src/utils/asar-injector.js:266)，导致一处解析波动会连带影响状态判断
 
-**测试验证**：
-```bash
-# 使用测试脚本验证重构
-node tests/temp/test-reinject.js
-```
+**修复内容**：
+1. 新增通用 JSON 读取能力 [`readJsonFile()`](src/utils/asar-injector.js:224)
+   - 抽离 JSON 文件读取与日志逻辑
+   - 支持 `utf8` / `utf16le` 双编码尝试
+   - 保留 BOM、空字符、前后杂质裁剪处理
 
-**相关文件**：
-- [`src/templates/modloader-entry.template.js`](src/templates/modloader-entry.template.js:1) - ModLoader 注入代码模板
-- [`src/utils/asar-injector.js`](src/utils/asar-injector.js:212) - 重构后的代码生成函数
+2. 新增入口兜底解析 [`resolveMainEntry()`](src/utils/asar-injector.js:286)
+   - 优先读取 [`package.json#main`](src/utils/asar-injector.js:302)
+   - 若读取失败或入口不可用，继续尝试 [`index.js`](src/utils/asar-injector.js:306)、[`main.js`](src/utils/asar-injector.js:307)、[`dist-electron/main.js`](src/utils/asar-injector.js:308) 等常见入口
+   - 将“读取元信息”和“定位可注入入口”解耦，提高更新后的兼容性
 
-## 工具库
+3. 优化入口注入策略 [`buildEntryInjectCode()`](src/utils/asar-injector.js:342)
+   - 自动识别入口文件更偏向 ESM 还是 CommonJS
+   - 对 ESM 使用 `import './modloader-entry.js';`
+   - 对 CommonJS 使用 `require('./modloader-entry.js');`
+   - 避免未来游戏构建方式调整后注入语句不匹配
 
-### 官方 SVG 图标逆向工具
+4. 调整注入与检查流程
+   - [`injectAsar()`](src/utils/asar-injector.js:628) 在 [`package.json`](src/utils/asar-injector.js:266) 解析失败时不再立刻中止，而是继续走入口兜底解析
+   - [`isAsarInjected()`](src/utils/asar-injector.js:738) 同步使用入口兜底策略，避免状态误判
 
-**创建时间**：2026-03-24
+**验证结果**：
+- 已对旧版 [`wgw_副本代码/wgw-steam/resources/app.asar`](wgw_副本代码/wgw-steam/resources/app.asar) 与当前游戏 [`app.asar`](src/utils/asar-injector.js:628) 进行解压验证
+- 两者均可正确解析到入口 [`dist-electron/main.js`](src/utils/asar-injector.js:308)
+- 已实测调用 [`injectAsar()`](src/utils/asar-injector.js:628) 完成当前游戏版本注入，返回成功
 
-**位置**：[`zpix-svg-tool/index.html`](zpix-svg-tool/index.html)
+### 2026-04-02：新增 Hello,world 示例模组
 
-**功能**：基于官方 HTML 与解包后的前端产物，提取并复用官方已经固化的文字 SVG 图标。
+**目标**：
+- 在工作区根目录下的 [`mods/hello-world/`](mods/hello-world/) 创建一个可被当前 ModLoader 规范识别的示例模组
+- 接入当前渲染层已开放的全部配置入口
+- 在游戏启动并完成渲染层注入后尝试弹出 `Hello,world`
 
-**逆向结论**：
-- 官方主页与发现页的文字图标不是运行时从字体动态生成
-- 官方在 [`wgw_获取的html/原版的app.asar解包/dist-web/assets/LocalizedSvg-CiurlFkb.js`](wgw_获取的html/原版的app.asar解包/dist-web/assets/LocalizedSvg-CiurlFkb.js) 中直接内联静态 SVG 组件
-- 这些组件通过语言映射表按 `zh-CN` / `zh-TW` 直接选择渲染
-- 要实现“与官方完全一致”，应复用官方静态结构，而不是继续猜测字体提取参数
+**现状分析**：
+- 当前仓库内的 [`mods/`](mods/) 目录原本为空，运行时扫描逻辑实际默认读取 `%APPDATA%\WGWModLoader\mods\`
+- [`scanMods()`](src/templates/modloader-core.template.js:158) 通过每个模组目录下的 [`manifest.json`](mods/hello-world/manifest.json) 识别模组元信息
+- 渲染层通过 [`window.WGWModLoader.registerSettings()`](src/templates/modloader-renderer.template.js:217) 注册设置区块，并通过 [`window.WGWModLoader.saveConfigPatch()`](src/templates/modloader-renderer.template.js:148) 回写配置
 
-**当前能力**：
-- 输出与官方一致的已知预设 SVG
-- 从官方 HTML 中按文字提取对应 SVG
-- 解析 `<pattern>` / `<symbol>` / `<use>` / `<path>` 结构
-- 导出结构化 JSON，便于后续整理为资源库
+**新增文件**：
+1. [`mods/hello-world/manifest.json`](mods/hello-world/manifest.json)
+   - 声明模组 `id`、名称、版本、描述与渲染入口
+   - 提供默认设置项：`enabled`、`message`、`duration`、`useNativeDialog`、`useNotificationFallback`、`showOnlyOncePerSession`、`autoOpenSettingsTip`
 
-**文件说明**：
-- [`zpix-svg-tool/zpix-extractor.js`](zpix-svg-tool/zpix-extractor.js:1) - 官方 SVG 预设、序列化与 HTML 提取逻辑
-- [`zpix-svg-tool/index.html`](zpix-svg-tool/index.html:1) - 交互式逆向与导出页面
-- [`zpix-svg-tool/README.md`](zpix-svg-tool/README.md:1) - 工具说明文档
+2. [`mods/hello-world/renderer.js`](mods/hello-world/renderer.js)
+   - 在 `ready` 事件触发后延迟执行提示逻辑
+   - 优先尝试使用原生 [`window.alert()`](mods/hello-world/renderer.js:151) 弹窗显示 `Hello,world`
+   - 若原生弹窗不可用或失败，则回退到 [`window.WGWModLoader.showNotification()`](mods/hello-world/renderer.js:123) 右上角提示
+   - 使用 [`window.WGWModLoader.createStorage()`](mods/hello-world/renderer.js:115) 保存首次提示标记与会话状态
+   - 通过 [`registerSettings()`](mods/hello-world/renderer.js:66) 一次性接入当前已开放的全部配置入口类型（文本配置项）
 
-**当前内置预设**：
-- `navSettingIcon` / 游戏设置
-- `myWorldIcon` / 我的世界
-- `quitGameIcon` / 结束游戏
-- `discoverStoryIcon` / 故事世界
+**行为说明**：
+- 模组加载后会先注册“Hello,world 设置”配置区块
+- 首次加载时会显示一次“可在模组面板中修改全部配置项”的提示
+- 在渲染层 `ready` 后约 1.2 秒尝试弹出 `Hello,world`
+- 如果启用 `showOnlyOncePerSession=true`，则同一轮游戏启动期间只会显示一次
 
-**使用方式**：
-1. 打开 [`zpix-svg-tool/index.html`](zpix-svg-tool/index.html)
-2. 在“官方预设输出”中选择预设并生成 SVG
-3. 在“从官方 HTML 提取”中粘贴 [`wgw_获取的html/主页.html`](wgw_获取的html/主页.html) 等页面源码，按文字提取真实 SVG
-4. 复制 SVG 代码或查看 JSON 结构继续整理
+**使用提醒**：
+- 由于当前核心层默认扫描的是 `%APPDATA%\WGWModLoader\mods\`，如需在实际游戏中加载此示例模组，需要将 [`mods/hello-world/`](mods/hello-world/) 复制到运行时模组目录，或在 ModLoader 设置中把模组目录改到当前工作区 [`mods/`](mods/)
+- 当前设置面板仅内置文本输入组件，因此布尔值开关也采用 `true/false` 文本形式录入
+- “启动游戏后弹出弹窗”属于“尝试”行为，是否展示原生对话框取决于游戏渲染环境是否允许 [`window.alert()`](mods/hello-world/renderer.js:151) 执行；若不允许，则会回退为页面内通知
 
-**相关 API**：
-- [`listOfficialPresets()`](zpix-svg-tool/zpix-extractor.js:249)
-- [`getOfficialPreset()`](zpix-svg-tool/zpix-extractor.js:259)
-- [`generateOfficialSvg()`](zpix-svg-tool/zpix-extractor.js:267)
-- [`extractSvgByTextFromHtml()`](zpix-svg-tool/zpix-extractor.js:296)
-- [`extractOfficialPresetFromHtml()`](zpix-svg-tool/zpix-extractor.js:346)
-- [`presetToJson()`](zpix-svg-tool/zpix-extractor.js:372)
+### 2026-04-02：优化注入后模组菜单前端
 
-**注意事项**：
-- 本工具不再提供"任意文本 -> 官方一致 SVG"的伪生成能力
-- 若官方未提供对应静态图标，就不存在完全一致的自动结果
-- 后续新增图标应继续从官方 HTML 或解包 JS 中抽取并录入
+**目标**：
+- 将注入后的模组菜单改为固定宽高，避免不同模组数量下弹窗尺寸抖动
+- 将标题改为左对齐的“模得加载器 - WGW ModLoader (v1.1.0)”视觉结构，并突出“模得”与“Mod”字样
+- 在菜单列表中提供刷新入口，支持重新扫描模组目录与重新注入当前渲染界面
 
-### 2026-03-24：Phase 2 - 三层分离架构
+**实现内容**：
+1. 更新 [`createPanelShell()`](src/templates/modloader-renderer.template.js:311)
+   - 将模组菜单主容器改为固定 `720x680`
+   - 使用 `flex` 纵向布局，正文区域滚动，整体高度稳定
+   - 标题改为左对齐组合排版，其中“模得”与“Mod”使用黄色高亮
 
-**需求**：
-- 修复按钮页面切换后消失的问题
-- 将 ModLoader 拆分为三层架构，便于维护和扩展
-- 为 Mod 加载系统预留接口和生命周期管理
+2. 更新 [`showModPanel()`](src/templates/modloader-renderer.template.js:494)
+   - 在面板顶部增加工具栏，展示当前模组目录
+   - 新增 `[ 重新注入 ]` 与 `[ 刷新列表 ]` 两个操作按钮
+   - 列表区域改为固定可滚动内容区，模组多寡不会影响弹窗尺寸
 
-**架构设计**：
+3. 扩展 [`window.WGWModLoader`](src/templates/modloader-renderer.template.js:250) 运行时接口
+   - 新增 [`updateRuntimeData()`](src/templates/modloader-renderer.template.js:176) 用于热更新模组与配置数据
+   - 新增 [`refreshMods()`](src/templates/modloader-renderer.template.js:203) 用于请求主进程重新扫描模组目录
+   - 新增 [`reinjectRenderer()`](src/templates/modloader-renderer.template.js:210) 用于请求当前页面重新执行渲染层注入逻辑
 
-```
-注入到 asar 中的文件：
-dist-electron/
-├── main.js                  (修改：import './modloader-entry.js')
-├── modloader-entry.js       (入口层：仅加载 core)
-├── modloader-core.js        (核心层：配置、Mod 扫描、渲染注入)
-└── modloader-renderer.js    (渲染层：被 core 读取后注入到渲染进程)
+4. 扩展渲染桥接 [`setupRendererBridge()`](src/templates/modloader-core.template.js:310)
+   - 支持处理 `refresh-mods` 与 `reinject-renderer` 两类桥接消息
 
-用户 Mod 目录：
-%APPDATA%/WGWModLoader/
-├── config.json              (全局配置)
-├── modloader.log            (运行日志)
-└── mods/                    (用户 Mod 目录)
-    └── example-mod/
-        ├── manifest.json    (Mod 元数据)
-        ├── renderer.js      (渲染进程脚本)
-        └── main.js          (主进程脚本，可选)
-```
+### 2026-04-02：精简模组菜单底部提示文案
 
-**三层职责**：
+**目标**：
+- 删除前端模组菜单底部关于 [`window.WGWModLoader.registerSettings()`](src/templates/modloader-renderer.template.js:217) 的开放接口提示
+- 保持菜单其余布局与交互不变
 
-1. **入口层** [`src/templates/modloader-entry.template.js`](src/templates/modloader-entry.template.js:1)
-   - 约 20 行，仅负责 `import './modloader-core.js'`
-   - 错误隔离，core 加载失败不影响游戏
+**实现内容**：
+1. 更新 [`showModPanel()`](src/templates/modloader-renderer.template.js:494)
+   - 删除底部提示文案“设置项接口已开放，可通过 `window.WGWModLoader.registerSettings(...)` 接入”
+   - 保留关闭按钮与列表区域结构，不调整其他控件逻辑
+   - 在保存设置后立即重新扫描模组并回推最新运行时数据到前端
+   - 通过 [`pushRuntimeData()`](src/templates/modloader-core.template.js:293) 将最新模组列表、配置和设置定义同步给已注入页面
 
-2. **核心层** [`src/templates/modloader-core.template.js`](src/templates/modloader-core.template.js:1)
-   - 初始化 ModLoader 环境（目录、配置）
-   - 扫描 `%APPDATA%/WGWModLoader/mods/` 目录
-   - 解析每个 Mod 的 `manifest.json`
-   - 加载主进程 Mod 脚本
-   - 读取渲染层脚本并组装注入内容
-   - 通过 `web-contents-created` + `dom-ready` 注入渲染进程
-
-3. **渲染层** [`src/templates/modloader-renderer.template.js`](src/templates/modloader-renderer.template.js:1)
-   - 提供 `window.WGWModLoader` API
-   - 持久化 UI（MutationObserver + 定时检查）
-   - 模组面板（显示已安装 Mod 列表）
-   - 事件系统（on/off/emit）
-   - DOM 工具（waitForElement）
-   - 存储 API（按 Mod 隔离的 localStorage）
-   - 通知 API
-
-**2026-03-24 增量：模组菜单内置设置页与设置接口**：
-
-- 内置将 [`WGW ModLoader`](src/templates/modloader-core.template.js:140) 作为一个可见模组注册到模组列表中，ID 为 `wgw.modloader`
-- 在 [`scanMods()`](src/templates/modloader-core.template.js:158) 返回结果前自动插入内置 ModLoader 项，因此模组菜单中始终会出现加载器本体
-- 配置结构新增 [`paths.modsDir`](src/templates/modloader-core.template.js:66) ，默认指向 `%APPDATA%/WGWModLoader/mods`
-- 渲染层模组面板为每个模组增加“设置”入口，并为内置 ModLoader 提供“模组目录”编辑项，保存后通过主进程桥接回写 [`config.json`](src/templates/modloader-core.template.js:16)
-- 新增渲染层 API：[`WGWModLoader.getMods()`](src/templates/modloader-renderer.template.js:135)、[`WGWModLoader.getConfig()`](src/templates/modloader-renderer.template.js:139)、[`WGWModLoader.getSettingDefinitions()`](src/templates/modloader-renderer.template.js:144)、[`WGWModLoader.saveConfigPatch()`](src/templates/modloader-renderer.template.js:148)、[`WGWModLoader.registerSettings()`](src/templates/modloader-renderer.template.js:176)
-- 主进程新增控制台桥接处理 [`setupRendererBridge()`](src/templates/modloader-core.template.js:293)，用于接收渲染层的配置补丁与设置项注册请求
-- 后续 Mod 可调用 [`WGWModLoader.registerSettings()`](src/templates/modloader-renderer.template.js:176) 注册自己的设置分区；当前已预留统一设置定义格式：`{ modId, sectionId, sectionName, items: [...] }`
-- 新增 Windows 一键构建脚本 [`scripts/build-win.bat`](scripts/build-win.bat)，自动检查 `pnpm`、按需安装依赖并执行 [`build:win`](package.json:9) 构建
-- 修复 [`readPackageJson()`](src/utils/asar-injector.js:170) 对异常前后缀、BOM 与空字节的容错处理，降低卸载后重装时误判 `package.json` 非 JSON 的概率
-- CLI 菜单已在 [`showMenu()`](src/index.js:57) 中接入启动即状态检测、彩色输出、不可用操作灰显，并在 [`main()`](src/index.js:233) 中按状态阻止无效操作
-
-**Mod API 设计**（`window.WGWModLoader`）：
-```javascript
-// 事件系统
-WGWModLoader.on('ready', () => { ... });
-WGWModLoader.emit('custom-event', data);
-
-// DOM 工具
-WGWModLoader.waitForElement('.selector', 5000);
-
-// 存储（按 Mod 隔离）
-var storage = WGWModLoader.createStorage('my-mod');
-storage.set('key', value);
-storage.get('key');
-
-// 通知
-WGWModLoader.showNotification('消息', 3000);
-```
-
-**Mod manifest.json 格式**：
-```json
-{
-    "id": "example-mod",
-    "name": "示例模组",
-    "version": "1.0.0",
-    "author": "作者",
-    "description": "描述",
-    "renderer": "renderer.js",
-    "main": "main.js",
-    "enabled": true
-}
-```
-
-**注入器改动** [`src/utils/asar-injector.js`](src/utils/asar-injector.js:17)：
-- 新增常量 `CORE_FILENAME`、`RENDERER_FILENAME`
-- `generateLoaderCode()` 替换为 `generateTemplateFiles()` 返回三个文件
-- `injectLoader()` 改为写入三个文件到入口文件同目录
-- 新增 `resolveTemplatePath()` 和 `readTemplate()` 工具函数
-
-**项目结构更新**：
-```
-src/templates/
-├── modloader-entry.template.js     (入口层模板)
-├── modloader-core.template.js      (核心层模板)
-└── modloader-renderer.template.js  (渲染层模板)
-```
-
-### 2026-03-24：补充项目说明文档与许可证
-
-**需求**：
-- 通读现有代码与设计文档，补充面向仓库使用者的说明文档
-- 在仓库根目录添加开源许可证文件
-
-**完成内容**：
-1. 新增根目录 [`README.md`](README.md)
-   - 结合 [`src/index.js`](src/index.js:177)、[`src/utils/steam-finder.js`](src/utils/steam-finder.js:256)、[`src/utils/asar-injector.js`](src/utils/asar-injector.js:468) 与模板层代码，整理项目目标、核心流程、目录结构、运行方式、打包方式、运行时数据目录与风险提示
-   - 补充 Windows 平台使用说明、构建命令、主要源码说明与已知限制
-   - 明确标注本项目对游戏 [`app.asar`](src/utils/steam-finder.js:18) 的修改行为及备份/恢复逻辑
-
-2. 新增根目录 [`LICENSE`](LICENSE)
-   - 添加标准 MIT License 文本
-   - 与 [`package.json`](package.json:29) 中的许可证声明保持一致
-
-**产出文件**：
-- [`README.md`](README.md)
-- [`LICENSE`](LICENSE)
-```
+**行为说明**：
+- 模组菜单每次打开时尺寸固定，不再随模组数量变化
+- 修改模组目录后保存设置，会立即基于新目录重新扫描并刷新前端列表
+- 点击 `[ 刷新列表 ]` 会重新扫描当前模组目录
+- 点击 `[ 重新注入 ]` 会请求当前页面重新执行一次渲染层注入流程，便于刷新当前界面的按钮与脚本状态

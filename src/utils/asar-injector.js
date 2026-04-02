@@ -163,25 +163,19 @@ async function extractAsar(asarPath, outputDir) {
 }
 
 /**
- * 读取 package.json 获取入口文件
- * @param {string} extractDir 解压目录
- * @returns {object|null} package.json 内容，失败返回 null
+ * 清理文本前后的 BOM、空字符与杂质内容
+ * @param {Buffer} rawBuffer 原始文件内容
+ * @param {string} label 日志标签
+ * @returns {{content: string, encoding: string}|null} 清理后的文本与编码信息
  */
-function readPackageJson(extractDir) {
-    try {
-        const packagePath = path.join(extractDir, 'package.json');
+function normalizeJsonText(rawBuffer, label) {
+    const candidates = [
+        { encoding: 'utf8', text: rawBuffer.toString('utf8') },
+        { encoding: 'utf16le', text: rawBuffer.toString('utf16le') }
+    ];
 
-        if (!fileExists(packagePath)) {
-            logger.error(`未找到 package.json: ${packagePath}`);
-            return null;
-        }
-
-        const rawBuffer = fs.readFileSync(packagePath);
-        const stats = fs.statSync(packagePath);
-        logger.info(`开始读取 package.json: ${packagePath}`);
-        logger.info(`  文件大小: ${stats.size} bytes`);
-
-        let content = rawBuffer.toString('utf8');
+    for (const candidate of candidates) {
+        let content = candidate.text || '';
 
         if (content.charCodeAt(0) === 0xFEFF) {
             content = content.slice(1);
@@ -191,12 +185,9 @@ function readPackageJson(extractDir) {
         content = content.replace(/\u0000+$/g, '');
         content = content.trim();
 
-        if (!content || content.length === 0) {
-            logger.error('package.json 文件为空');
-            return null;
+        if (!content) {
+            continue;
         }
-
-        logger.debug(`package.json 长度: ${content.length}, 前 100 字符: ${content.substring(0, 100)}`);
 
         let parsedContent = content;
         if (!parsedContent.startsWith('{') && !parsedContent.startsWith('[')) {
@@ -207,33 +198,165 @@ function readPackageJson(extractDir) {
 
             if (firstObjectIndex !== -1 && lastObjectIndex > firstObjectIndex) {
                 parsedContent = parsedContent.slice(firstObjectIndex, lastObjectIndex + 1).trim();
-                logger.warn('package.json 存在前后杂质内容，已自动裁剪为对象 JSON');
+                logger.warn(`${label} 存在前后杂质内容，已自动裁剪为对象 JSON（${candidate.encoding}）`);
             } else if (firstArrayIndex !== -1 && lastArrayIndex > firstArrayIndex) {
                 parsedContent = parsedContent.slice(firstArrayIndex, lastArrayIndex + 1).trim();
-                logger.warn('package.json 存在前后杂质内容，已自动裁剪为数组 JSON');
+                logger.warn(`${label} 存在前后杂质内容，已自动裁剪为数组 JSON（${candidate.encoding}）`);
             }
         }
 
-        if (!parsedContent.startsWith('{') && !parsedContent.startsWith('[')) {
-            const hexPreview = rawBuffer.subarray(0, Math.min(rawBuffer.length, 32)).toString('hex');
-            logger.error('package.json 内容格式异常，不是有效的 JSON 格式');
-            logger.error(`package.json 原始字节预览(hex): ${hexPreview}`);
-            logger.debug(`实际内容开头: ${parsedContent.substring(0, 100)}`);
+        if (parsedContent.startsWith('{') || parsedContent.startsWith('[')) {
+            logger.debug(`${label} 使用 ${candidate.encoding} 解码成功，长度: ${parsedContent.length}`);
+            return {
+                content: parsedContent,
+                encoding: candidate.encoding
+            };
+        }
+    }
+
+    return null;
+}
+
+/**
+ * 读取 JSON 文件
+ * @param {string} jsonPath JSON 文件路径
+ * @param {string} label 日志标签
+ * @returns {object|null} 解析结果
+ */
+function readJsonFile(jsonPath, label) {
+    try {
+        if (!fileExists(jsonPath)) {
+            logger.error(`未找到 ${label}: ${jsonPath}`);
             return null;
         }
 
-        const packageJson = JSON.parse(parsedContent);
+        const rawBuffer = fs.readFileSync(jsonPath);
+        const stats = fs.statSync(jsonPath);
+        logger.info(`开始读取 ${label}: ${jsonPath}`);
+        logger.info(`  文件大小: ${stats.size} bytes`);
 
-        logger.info('读取 package.json 成功');
-        logger.info(`  应用名称: ${packageJson.name || 'unknown'}`);
-        logger.info(`  版本: ${packageJson.version || 'unknown'}`);
-        logger.info(`  主入口: ${packageJson.main || 'index.js'}`);
+        if (!rawBuffer || rawBuffer.length === 0) {
+            logger.error(`${label} 文件为空`);
+            return null;
+        }
 
-        return packageJson;
+        const normalized = normalizeJsonText(rawBuffer, label);
+        if (!normalized || !normalized.content) {
+            const hexPreview = rawBuffer.subarray(0, Math.min(rawBuffer.length, 32)).toString('hex');
+            logger.error(`${label} 内容格式异常，不是有效的 JSON 格式`);
+            logger.error(`${label} 原始字节预览(hex): ${hexPreview}`);
+            return null;
+        }
+
+        const parsedJson = JSON.parse(normalized.content);
+        logger.info(`读取 ${label} 成功`);
+        logger.info(`  解析编码: ${normalized.encoding}`);
+        return parsedJson;
     } catch (error) {
-        logger.error('读取 package.json 失败', error);
+        logger.error(`读取 ${label} 失败`, error);
         return null;
     }
+}
+
+/**
+ * 读取 package.json 获取入口文件
+ * @param {string} extractDir 解压目录
+ * @returns {object|null} package.json 内容，失败返回 null
+ */
+function readPackageJson(extractDir) {
+    const packagePath = path.join(extractDir, 'package.json');
+    const packageJson = readJsonFile(packagePath, 'package.json');
+    if (!packageJson) {
+        return null;
+    }
+
+    logger.info(`  应用名称: ${packageJson.name || 'unknown'}`);
+    logger.info(`  版本: ${packageJson.version || 'unknown'}`);
+    logger.info(`  主入口: ${packageJson.main || 'index.js'}`);
+
+    return packageJson;
+}
+
+/**
+ * 从解压目录推断可用主入口文件
+ * @param {string} extractDir 解压目录
+ * @param {object|null} packageJson package.json 内容
+ * @returns {{entry: string|null, reason: string}} 推断结果
+ */
+function resolveMainEntry(extractDir, packageJson) {
+    const candidates = [];
+    const visited = new Set();
+
+    function pushCandidate(entry, source) {
+        if (!entry || typeof entry !== 'string') {
+            return;
+        }
+        const normalized = entry.replace(/^\.\//, '').replace(/^\//, '').replace(/\\/g, '/');
+        if (!normalized || visited.has(normalized)) {
+            return;
+        }
+        visited.add(normalized);
+        candidates.push({ entry: normalized, source });
+    }
+
+    if (packageJson && typeof packageJson.main === 'string') {
+        pushCandidate(packageJson.main, 'package.json#main');
+    }
+
+    pushCandidate('index.js', '默认入口');
+    pushCandidate('main.js', '常见 Electron 入口');
+    pushCandidate('dist-electron/main.js', '常见 Vite Electron 入口');
+    pushCandidate('dist/main.js', '常见构建入口');
+    pushCandidate('app/main.js', '常见应用入口');
+
+    for (const candidate of candidates) {
+        const entryPath = path.join(extractDir, candidate.entry);
+        if (fileExists(entryPath)) {
+            logger.info(`已解析入口文件: ${candidate.entry}（来源: ${candidate.source}）`);
+            return {
+                entry: candidate.entry,
+                reason: candidate.source
+            };
+        }
+    }
+
+    const packageJsonPath = path.join(extractDir, 'package.json');
+    if (!fileExists(packageJsonPath)) {
+        return {
+            entry: null,
+            reason: '缺少 package.json，且未匹配到任何候选入口'
+        };
+    }
+
+    return {
+        entry: null,
+        reason: '已读取 package.json，但未找到可用入口文件'
+    };
+}
+
+/**
+ * 根据入口文件内容判断应使用 import 还是 require 注入
+ * @param {string} originalContent 入口文件原始内容
+ * @param {string} loaderFilename 注入文件名
+ * @returns {string|null} 注入代码
+ */
+function buildEntryInjectCode(originalContent, loaderFilename) {
+    const normalizedContent = String(originalContent || '');
+    const trimmedContent = normalizedContent.trimStart();
+
+    if (/^(import\s|export\s)/m.test(normalizedContent) || /^\s*['"]use strict['"];?\s*import\s/m.test(normalizedContent)) {
+        return `import './${loaderFilename}';\n\n`;
+    }
+
+    if (/\brequire\s*\(/.test(normalizedContent) || /\bmodule\.exports\b/.test(normalizedContent) || /\bexports\./.test(normalizedContent)) {
+        return `require('./${loaderFilename}');\n\n`;
+    }
+
+    if (trimmedContent.startsWith('{') || trimmedContent.startsWith('(') || trimmedContent.startsWith('class ') || trimmedContent.startsWith('function ')) {
+        return `require('./${loaderFilename}');\n\n`;
+    }
+
+    return `import './${loaderFilename}';\n\n`;
 }
 
 /**
@@ -333,8 +456,12 @@ function injectLoader(extractDir, mainEntry) {
             return true;
         }
         
-        // 在文件开头注入 import 语句
-        const injectCode = `import './${LOADER_FILENAME}';\n\n`;
+        // 根据入口模块类型选择注入语句
+        const injectCode = buildEntryInjectCode(originalContent, LOADER_FILENAME);
+        if (!injectCode) {
+            logger.error(`无法识别入口文件模块类型，无法安全注入: ${mainEntry}`);
+            return false;
+        }
         const newContent = injectCode + originalContent;
         
         fs.writeFileSync(entryPath, newContent, 'utf8');
@@ -530,14 +657,17 @@ async function injectAsar(asarPath, tempDir) {
         logger.info('步骤 3: 读取 package.json');
         const packageJson = readPackageJson(extractDir);
         if (!packageJson) {
-            return { success: false, message: '读取 package.json 失败' };
+            logger.warn('package.json 解析失败，尝试使用入口兜底策略继续');
         }
         
         // 6. 注入 loader
         logger.info('');
         logger.info('步骤 4: 注入 ModLoader');
-        const mainEntry = packageJson.main || 'index.js';
-        const injected = injectLoader(extractDir, mainEntry);
+        const resolvedEntry = resolveMainEntry(extractDir, packageJson);
+        if (!resolvedEntry.entry) {
+            return { success: false, message: `无法定位游戏入口文件：${resolvedEntry.reason}` };
+        }
+        const injected = injectLoader(extractDir, resolvedEntry.entry);
         if (!injected) {
             return { success: false, message: '注入 loader 失败' };
         }
@@ -650,13 +780,16 @@ async function isAsarInjected(asarPath) {
         // 读取 package.json
         const packageJson = readPackageJson(extractDir);
         if (!packageJson) {
-            removeDir(tempDir);
-            return false;
+            logger.warn('检查注入状态时 package.json 解析失败，尝试使用入口兜底策略');
         }
         
         // 检查主入口文件
-        const mainEntry = packageJson.main || 'index.js';
-        const entryPath = path.join(extractDir, mainEntry);
+        const resolvedEntry = resolveMainEntry(extractDir, packageJson);
+        if (!resolvedEntry.entry) {
+            removeDir(tempDir);
+            return false;
+        }
+        const entryPath = path.join(extractDir, resolvedEntry.entry);
         
         if (!fileExists(entryPath)) {
             removeDir(tempDir);
@@ -687,6 +820,8 @@ module.exports = {
     injectAsar,
     uninstallModLoader,
     isAsarInjected,
+    readJsonFile,
     readPackageJson,
+    resolveMainEntry,
     fileExists
 };

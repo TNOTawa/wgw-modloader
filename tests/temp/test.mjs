@@ -1,1 +1,0 @@
-import path from 'path'; console.log('[WGW ModLoader] 加载 Mod: ' + 'test');
